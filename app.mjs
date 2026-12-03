@@ -101,12 +101,30 @@ function login() {
 async function sessions() {
   const rows = await all(() => client.from('session_totals').select('*')
     .order('session_date', { ascending: false }).order('created_at', { ascending: false }).order('id'));
+  const byDate = new Map();
+  for (const session of rows) {
+    const date = session.session_date;
+    if (!byDate.has(date)) byDate.set(date, { session_date: date, total_jiao: 0, sessions: [] });
+    const day = byDate.get(date);
+    day.total_jiao += Number(session.manual_total_jiao ?? session.total_jiao);
+    day.sessions.push(session);
+  }
+  const days = [...byDate.values()];
+  const currentMonth = today.format(new Date()).slice(0, 7);
+  const { months } = summarizeDays(days);
   return heading('场次', button('new-session', '创建场次', '', true))
-    + (rows.length ? `<div class="collection">${rows.map((session) =>
-      `<button type="button" class="row" data-action="session" data-id="${session.id}">
-        <span class="row-subject"><b>${escape(session.name)}</b>
-          <span class="row-meta"><span>${formatDate(session.session_date)}</span><span class="tag">${escape(session.type)}</span></span></span>
-        <strong class="money">${formatMoney(session.manual_total_jiao ?? session.total_jiao)}</strong></button>`).join('')}</div>`
+    + `<div class="overview">${totalPanel('本月总额', months.get(currentMonth) ?? 0)}</div>`
+    + (days.length ? `<div class="session-days">${days.map((day) =>
+      `<section>
+        <h2 class="session-day-heading"><span>${formatDate(day.session_date)}</span>
+          <span>总计 ${formatMoney(day.total_jiao)}</span></h2>
+        <div class="collection">${day.sessions.map((session) =>
+          `<button type="button" class="row" data-action="session" data-id="${session.id}">
+            <span class="row-subject"><b>${escape(session.name)}</b>
+              <span class="row-meta"><span class="tag">${escape(session.type)}</span></span></span>
+            <strong class="money">${formatMoney(session.manual_total_jiao ?? session.total_jiao)}</strong>
+          </button>`).join('')}</div>
+      </section>`).join('')}</div>`
       : empty('暂无场次。创建一个场次即可开始记录。'));
 }
 
