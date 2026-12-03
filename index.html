@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7f9">
+  <title>消费系统</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="stylesheet" href="./style.css?v=simple-session-amount">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+  <header class="bar">
+    <div class="bar-inner">
+      <nav aria-label="主导航" hidden>
+        <button type="button" data-action="sessions">场次</button>
+        <button type="button" data-action="members">成员</button>
+        <button type="button" data-action="logout">退出</button>
+      </nav>
+    </div>
+  </header>
+  <main id="main-content" tabindex="-1">
+    <aside class="pause-reminder" aria-labelledby="pause-heading" hidden>
+      <strong id="pause-heading">我可以先停一下</strong>
+      <p>对方知道并同意我查看或记录这些信息吗？即使我还有想查看的冲动，也可以先关掉页面。</p>
+    </aside>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <div id="app"><p class="empty">正在加载…</p></div>
+  </main>
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script type="module" src="./app.mjs?v=simple-session-amount"></script>
+</body>
+</html>
