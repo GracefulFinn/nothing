@@ -48,11 +48,17 @@ async function result(request) {
     if (error.code === '23514' && error.message.includes('expenses_amount_jiao_check')) {
       throw new Error('请先运行扣减金额升级脚本，再保存负金额。');
     }
+    if (['42703', 'PGRST204'].includes(error.code) && error.message.includes("'level'")) {
+      throw new Error('请先运行成员等级升级脚本，再保存成员资料。');
+    }
     if (['42703', 'PGRST204'].includes(error.code) && error.message.includes('manual_total_jiao')) {
       throw new Error('请先运行场次金额升级脚本，再设置场次金额。');
     }
     if (['42703', 'PGRST204'].includes(error.code) && /amount_jiao|total_jiao/.test(error.message)) {
       throw new Error('数据库尚未切换到毛，请先执行金额单位升级脚本。');
+    }
+    if (error.code === '23502' && error.message.includes('"uid"')) {
+      throw new Error('请先运行 UID 可留空升级脚本，再保存没有 UID 的成员。');
     }
     if (error.code === '23505') throw new Error('此 UID 已存在，或这笔消费已保存。');
     if (error.code === '42501') throw new Error('当前账号无权操作消费系统。');
@@ -115,7 +121,7 @@ function sessionForm(session = {}) {
 
 function expenseFields(members, selectedMember, jiao) {
   const choices = members.map((member) => `<option value="${member.id}"
-    ${selectedMember === member.id ? 'selected' : ''}>${member.starred ? '★ ' : ''}${escape(member.nickname)} · ${escape(member.uid)}${member.archived_at ? '（已归档）' : ''}</option>`).join('');
+    ${selectedMember === member.id ? 'selected' : ''}>${member.starred ? '★ ' : ''}${escape(member.nickname)}${member.uid ? ` · ${escape(member.uid)}` : ''}${member.archived_at ? '（已归档）' : ''}</option>`).join('');
   const adding = jiao == null;
   const amount = adding ? '' : (jiao / 10).toFixed(1);
   return `<div class="grid"><label>成员<select name="member_id" required><option value="">选择成员</option>${choices}</select></label>
@@ -261,7 +267,7 @@ async function members() {
     + (rows.length ? `<div class="collection">${rows.map((member) =>
       `<button type="button" class="row" data-action="member" data-id="${member.id}" data-uid="${escape(member.uid)}">
         <span class="row-subject"><b>${member.starred ? '<span class="star" role="img" aria-label="已标星">★ </span>' : ''}${escape(member.nickname)}</b>
-          <span class="meta">UID ${escape(member.uid)}</span></span>
+          <span class="meta">UID ${escape(member.uid ?? '未设置')} · 等级 ${member.level ?? '未设置'}</span></span>
         ${member.archived_at ? '<span class="tag">已归档</span>' : ''}</button>`).join('')}</div>`
       : empty('暂无成员。添加成员后即可为其录入消费。'))
     + `<p class="empty" role="status" data-no-members hidden>没有找到匹配的 UID。</p></div>`;
@@ -283,8 +289,11 @@ function filterMembers() {
 
 function memberForm(member = {}) {
   return form('member', member.id ? '编辑资料' : '成员资料',
-    `<div class="grid">${field('UID', 'uid', `maxlength="80" spellcheck="false" value="${escape(member.uid)}"`)}
-    ${field('昵称', 'nickname', `maxlength="80" value="${escape(member.nickname)}"`)}</div>
+    `<div class="grid"><label>UID${member.uid ? '' : '（可选）'}<input name="uid" maxlength="80" spellcheck="false"
+      value="${escape(member.uid)}" ${member.uid ? 'required' : ''}></label>
+    ${field('昵称', 'nickname', `maxlength="80" value="${escape(member.nickname)}"`)}
+    <label>等级<input type="number" name="level" min="0" max="2147483647" step="1"
+      value="${escape(member.level)}" placeholder="未设置"></label></div>
     <label class="check"><input type="checkbox" name="starred" ${member.starred ? 'checked' : ''}>标星</label>`,
     member.id ? '保存资料' : '新增成员',
     member.id && !member.archived_at ? button('archive', '归档成员', member.id)
@@ -300,16 +309,23 @@ async function memberDetail(id) {
       .order('changed_at', { ascending: false }).order('id'))
   ]);
   const { total, months } = summarizeDays(days);
-  const changes = history.map((change) =>
-    `<li>UID ${escape(change.old_uid)}${change.old_uid === change.new_uid ? '' : ` → ${escape(change.new_uid)}`}<br>
-      昵称 ${escape(change.old_nickname)} → ${escape(change.new_nickname)}
-      <span class="meta">${formatTimestamp(change.changed_at)} · ${change.changed_by ? '管理员' : '系统'}</span></li>`).join('');
+  const changes = history.map((change) => {
+    const fields = [
+      ['UID', change.old_uid, change.new_uid],
+      ['昵称', change.old_nickname, change.new_nickname],
+      ['等级', change.old_level, change.new_level]
+    ];
+    const lines = fields.filter(([, before, after]) => before !== after).map(([label, before, after]) =>
+      `${label} ${escape(before ?? '未设置')} → ${escape(after ?? '未设置')}`);
+    return `<li>${lines.join('<br>')}
+      <span class="meta">${formatTimestamp(change.changed_at)} · ${change.changed_by ? '管理员' : '系统'}</span></li>`;
+  }).join('');
   return `<div class="backline">${button('members', '返回成员')}</div>`
     + heading(member.nickname, '', `创建于 ${formatTimestamp(member.created_at)}${member.archived_at ? ' · 已归档' : ''}`)
     + `<div class="overview">${totalPanel('累计消费', total)}${memberForm(member)}</div>`
     + `<div class="grid statistics"><section class="panel"><h2>按月统计</h2>${table('月份', [...months])}</section>
       <section class="panel"><h2>按日统计</h2>${table('日期', days.map((day) => [formatDate(day.session_date), day.total_jiao]))}</section></div>
-      <section class="panel"><h2>UID 和昵称变更</h2>
+      <section class="panel"><h2>资料变更记录</h2>
       ${changes ? `<ol class="history">${changes}</ol>` : '<p class="meta">暂无变更记录。</p>'}</section>`;
 }
 
@@ -572,8 +588,14 @@ app.addEventListener('submit', (event) => {
         break;
       }
       case 'member': {
-        const row = { uid: trimmed('uid'), nickname: trimmed('nickname'), starred: data.has('starred') };
-        if (!row.uid || !row.nickname) throw new Error('请填写 UID 和昵称。');
+        const levelInput = trimmed('level');
+        const level = levelInput === '' ? null : Number(levelInput);
+        if (level !== null && (!Number.isInteger(level) || level < 0 || level > 2147483647)) {
+          throw new Error('等级必须是 0 到 2147483647 之间的整数。');
+        }
+        const row = { uid: trimmed('uid') || null, nickname: trimmed('nickname'), starred: data.has('starred'), level };
+        if (!row.nickname) throw new Error('请填写昵称。');
+        if (target.elements.uid.required && row.uid === null) throw new Error('请填写 UID。');
         const request = view.page === 'member'
           ? client.from('members').update(row).eq('id', view.id)
           : client.from('members').insert(row);
