@@ -20,6 +20,8 @@ let busy = false;
 let pendingExpense = null;
 let memberUidQuery = '';
 
+class SessionNotFoundError extends Error {}
+
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
@@ -261,11 +263,12 @@ function memberRefreshDialog() {
 
 async function sessionDetail(id, selectedMember = '') {
   const [session, expenses, members] = await Promise.all([
-    result(client.from('session_totals').select('*').eq('id', id).single()),
+    result(client.from('session_totals').select('*').eq('id', id).maybeSingle()),
     all(() => client.from('expenses').select('id, member_id, amount_jiao, created_at')
       .eq('session_id', id).order('created_at').order('id')),
     expenseMembers()
   ]);
+  if (!session) throw new SessionNotFoundError('该场次已不存在或无法访问。');
   const byId = new Map(members.map((member) => [member.id, member]));
   const active = members.filter((member) => !member.archived_at);
   const groups = groupExpenses(expenses);
@@ -415,6 +418,26 @@ async function render(next, selectedMember = '') {
   app.innerHTML = content;
   if (view.page === 'members') filterMembers();
   updateNav();
+  const url = new URL(location.href);
+  if (next.page === 'session') url.searchParams.set('session', next.id);
+  else if (url.searchParams.has('session')) url.searchParams.delete('session');
+  if (url.href !== location.href) history.replaceState(history.state, '', url);
+}
+
+async function renderInitialPage() {
+  const id = new URL(location.href).searchParams.get('session');
+  if (id && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) {
+    try {
+      await render({ page: 'session', id });
+      return;
+    } catch (error) {
+      if (!(error instanceof SessionNotFoundError)) throw error;
+      await render({ page: 'sessions' });
+      notice.textContent = error.message;
+      return;
+    }
+  }
+  await render({ page: 'sessions' });
 }
 
 async function checkAdmin() {
@@ -615,7 +638,7 @@ app.addEventListener('submit', (event) => {
         target.elements.password.value = '';
         await checkAdmin();
         try {
-          await render({ page: 'sessions' });
+          await renderInitialPage();
         } catch (error) {
           app.innerHTML = empty('无法载入场次，请通过导航重试。');
           updateNav();
@@ -723,7 +746,7 @@ if (!client) {
       // The saved session controls startup UI. Database policies authorize each request.
       signedIn = true;
       updateNav();
-      await render({ page: 'sessions' });
+      await renderInitialPage();
     } else {
       login();
     }
