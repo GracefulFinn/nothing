@@ -11,7 +11,8 @@ const money = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY
 const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
 const client = projectUrl && publishableKey && globalThis.supabase
   ? globalThis.supabase.createClient(projectUrl, publishableKey) : null;
-const presetAmounts = ['0.1', '0.9', '5.2', '9.9', '19.9', '36.6', '52', '68.8', '88.8', '120'];
+const presetAmounts = ['0.1', '0.9', '1.5', '5.2', '9.9', '19.9', '29.9', '36.6',
+  '52', '59.9', '68.8', '88.8', '100.1', '120', '300'];
 
 let signedIn = false;
 let view = { page: 'sessions' };
@@ -45,11 +46,14 @@ const totalPanel = (label, jiao) => `<div class="hero"><span>${label}</span><str
 async function result(request) {
   const { data, error } = await request;
   if (error) {
+    if (['42P01', 'PGRST205', 'PGRST204'].includes(error.code) && /member_groups|group_id/.test(error.message)) {
+      throw new Error('请先在 Supabase 运行账号组升级脚本。');
+    }
     if (error.code === '23514' && error.message.includes('expenses_amount_jiao_check')) {
       throw new Error('请先运行扣减金额升级脚本，再保存负金额。');
     }
     if (['42703', 'PGRST204'].includes(error.code) && error.message.includes("'level'")) {
-      throw new Error('请先运行成员等级升级脚本，再保存成员资料。');
+      throw new Error('请先运行账号等级升级脚本，再保存账号资料。');
     }
     if (['42703', 'PGRST204'].includes(error.code) && error.message.includes('manual_total_jiao')) {
       throw new Error('请先运行场次金额升级脚本，再设置场次金额。');
@@ -58,13 +62,15 @@ async function result(request) {
       throw new Error('数据库尚未切换到毛，请先执行金额单位升级脚本。');
     }
     if (error.code === '23502' && error.message.includes('"uid"')) {
-      throw new Error('请先运行 UID 可留空升级脚本，再保存没有 UID 的成员。');
+      throw new Error('请先运行 UID 可留空升级脚本，再保存没有 UID 的账号。');
     }
+    if (error.code === '23505' && error.message.includes('member_groups_name_key')) throw new Error('这个账号组名称已存在。');
     if (error.code === '23505') throw new Error('此 UID 已存在，或这笔消费已保存。');
     if (error.code === '42501') throw new Error('当前账号无权操作消费系统。');
     if (error.code === 'invalid_credentials' || error.message === 'Invalid login credentials') {
       throw new Error('用户名或密码不正确。');
     }
+    if (error.message === '该成员已归档或不存在') throw new Error('该账号已归档或不存在');
     throw new Error(error.message);
   }
   return data;
@@ -113,7 +119,7 @@ async function sessions() {
   const currentMonth = today.format(new Date()).slice(0, 7);
   const { months } = summarizeDays(days);
   return heading('场次', button('new-session', '创建场次', '', true))
-    + `<div class="overview">${totalPanel('本月总额', months.get(currentMonth) ?? 0)}</div>`
+    + `<div class="overview session-overview">${totalPanel('本月总额', months.get(currentMonth) ?? 0)}</div>`
     + (days.length ? `<div class="session-days">${days.map((day) =>
       `<section>
         <h2 class="session-day-heading"><span>${formatDate(day.session_date)}</span>
@@ -121,28 +127,37 @@ async function sessions() {
         <div class="collection">${day.sessions.map((session) =>
           `<button type="button" class="row" data-action="session" data-id="${session.id}">
             <span class="row-subject"><b>${escape(session.name)}</b>
-              <span class="row-meta"><span class="tag">${escape(session.type)}</span></span></span>
+              <span class="meta"><span class="tag">${escape(session.type)}</span></span></span>
             <strong class="money">${formatMoney(session.manual_total_jiao ?? session.total_jiao)}</strong>
           </button>`).join('')}</div>
       </section>`).join('')}</div>`
       : empty('暂无场次。创建一个场次即可开始记录。'));
 }
 
+const sessionTypes = ['团', '个'];
+
 function sessionForm(session = {}) {
+  const typeField = session.id ? field('类型', 'type', `maxlength="80" value="${escape(session.type)}"`)
+    : `<fieldset class="session-type"><legend>类型</legend><div class="session-type-options">
+      ${sessionTypes.map((type) => `<label><input type="radio" name="type" value="${type}" required><span>${type}</span></label>`).join('')}
+      </div></fieldset>`;
   return heading(session.id ? '编辑场次' : '创建场次') + form('session', '场次资料',
     `<div class="grid">${field('场次名', 'name', `maxlength="120" value="${escape(session.name)}"`)}
     ${field('日期', 'session_date', `type="date" value="${session.session_date ?? today.format(new Date())}"`)}
-    ${field('类型', 'type', `maxlength="80" value="${escape(session.type)}"`)}</div>`,
+    ${typeField}</div>`,
     session.id ? '保存场次' : '创建场次',
     session.id ? button('session', '取消', session.id) : button('sessions', '取消'));
 }
 
-function expenseFields(members, selectedMember, jiao) {
+const groupPresetAmounts = ['10', '20', '30', '50', '100', '120', '300'];
+
+function expenseFields(members, selectedMember, sessionType, jiao) {
+  const presets = sessionType === '团' ? groupPresetAmounts : presetAmounts;
   const choices = members.map((member) => `<option value="${member.id}"
     ${selectedMember === member.id ? 'selected' : ''}>${member.starred ? '★ ' : ''}${escape(member.nickname)}${member.uid ? ` · ${escape(member.uid)}` : ''}${member.archived_at ? '（已归档）' : ''}</option>`).join('');
   const adding = jiao == null;
   const amount = adding ? '' : (jiao / 10).toFixed(1);
-  return `<div class="grid"><label>成员<select name="member_id" required><option value="">选择成员</option>${choices}</select></label>
+  return `<div class="grid"><label>账号<select name="member_id" required><option value="">选择账号</option>${choices}</select></label>
     <div class="amount-field">
       ${field(adding ? '单价（元）' : '金额（元）', 'amount', `inputmode="decimal" maxlength="15" value="${amount}"`)}
       <button type="button" data-action="toggle-expense-sign" aria-pressed="${amount.startsWith('-')}">扣减</button>
@@ -161,8 +176,8 @@ function expenseFields(members, selectedMember, jiao) {
     </div>` : ''}
     <dialog class="dialog preset-dialog" aria-labelledby="preset-title">
       <h2 id="preset-title">预置</h2>
-      <div class="preset-grid">${presetAmounts.map((value) => button('pick-preset', `¥${value}`, value)).join('')}</div>
-      ${button('close-presets', '关闭')}
+      <div class="preset-grid">${presets.map((value) => button('pick-preset', `¥${value}`, value)).join('')}</div>
+      ${button('close-dialog', '关闭')}
     </dialog>`;
 }
 
@@ -178,19 +193,28 @@ function updateExpenseAmount(form) {
   }
 }
 
-function expenseMembers() {
-  return all(() => client.from('members').select('id, nickname, uid, starred, archived_at')
-    .order('starred', { ascending: false }).order('nickname').order('id'));
+const nicknameOrder = new Intl.Collator('zh-Hans-u-co-pinyin');
+
+function compareMembers(a, b) {
+  return Number(Boolean(a.archived_at)) - Number(Boolean(b.archived_at))
+    || Number(b.starred) - Number(a.starred)
+    || nicknameOrder.compare(a.nickname, b.nickname);
+}
+
+async function expenseMembers() {
+  const rows = await all(() => client.from('members').select('id, nickname, uid, starred, archived_at').order('id'));
+  return rows.sort(compareMembers);
 }
 
 async function editExpense(id, sessionId) {
-  const [entry, members] = await Promise.all([
+  const [entry, members, session] = await Promise.all([
     result(client.from('expenses').select('member_id, amount_jiao').eq('id', id).eq('session_id', sessionId).single()),
-    expenseMembers()
+    expenseMembers(),
+    result(client.from('sessions').select('type').eq('id', sessionId).single())
   ]);
   const choices = members.filter((member) => !member.archived_at || member.id === entry.member_id);
   return heading('编辑消费') + form('edit-expense', '消费明细',
-    expenseFields(choices, entry.member_id, entry.amount_jiao), '保存修改',
+    expenseFields(choices, entry.member_id, session.type, entry.amount_jiao), '保存修改',
     button('session', '取消', sessionId));
 }
 
@@ -212,7 +236,7 @@ function sessionTotalPanel(session) {
         ${field('金额（元）', 'manual_amount', `inputmode="decimal" maxlength="15" value="${amount}" aria-describedby="session-total-error"`)}
         <p id="session-total-error" class="dialog-error" data-dialog-error role="alert"></p>
         <div class="actions"><button type="submit" class="primary">保存</button>
-          ${button('close-session-total', '取消')}
+          ${button('close-dialog', '取消')}
           ${manual == null ? '' : button('reset-session-total', '恢复自动合计')}</div>
       </form>
     </dialog>
@@ -230,7 +254,7 @@ function memberRefreshDialog() {
         <button type="button" data-action="toggle-expense-sign" aria-pressed="false">负数</button>
       </div>
       <p id="member-refresh-error" class="dialog-error" data-dialog-error role="alert"></p>
-      <div class="actions"><button type="submit" class="primary">确认</button>${button('close-member-refresh', '取消')}</div>
+      <div class="actions"><button type="submit" class="primary">确认</button>${button('close-dialog', '取消')}</div>
     </form>
   </dialog>`;
 }
@@ -257,13 +281,13 @@ async function sessionDetail(id, selectedMember = '') {
         `<button type="button" class="member-refresh" data-action="open-member-refresh" data-id="${memberId}"
         data-member="${escape(member.nickname)}" data-total="${group.jiao}" aria-haspopup="dialog">刷新至</button>`}</div>`;
   }).join('');
-  const entry = active.length ? form('expense', '录入消费', expenseFields(active, selectedMember), '保存')
-    : `<div class="panel"><p>添加成员后即可录入消费。</p>${button('new-member', '新增成员')}</div>`;
+  const entry = active.length ? form('expense', '录入消费', expenseFields(active, selectedMember, session.type), '保存')
+    : `<div class="panel"><p>添加账号后即可录入消费。</p>${button('new-member', '新增账号')}</div>`;
   return `<div class="backline">${button('sessions', '返回场次')}</div>`
     + heading(session.name, `<div class="actions">${button('edit-session', '编辑场次', id)}${expenses.length
       ? '' : button('delete-session', '删除场次', id)}</div>`, `${formatDate(session.session_date)} · ${session.type}`)
-    + `<div class="overview">${sessionTotalPanel(session)}${entry}</div>`
-    + `<section class="panel"><h2>成员消费</h2>${detail || '<p class="meta">暂无消费记录。</p>'}</section>`
+    + `<div class="overview session-overview">${sessionTotalPanel(session)}${entry}</div>`
+    + `<section class="panel session-activity"><h2>账号消费</h2>${detail || '<p class="meta">暂无消费记录。</p>'}</section>`
     + (groups.size ? memberRefreshDialog() : '');
 }
 
@@ -274,57 +298,83 @@ function table(label, rows) {
     </tbody></table>`;
 }
 
+function memberGroups() {
+  return all(() => client.from('member_groups').select('id, name')
+    .order('created_at', { nullsFirst: true }).order('name').order('id'));
+}
+
+function memberCollection(accounts) {
+  return `<div class="collection">${accounts.map((member) =>
+      `<button type="button" class="row" data-action="member" data-id="${member.id}" data-uid="${escape(member.uid)}">
+        <span class="row-subject"><b>${member.starred ? '<span class="star" role="img" aria-label="已标星">★ </span>' : ''}${escape(member.nickname)}</b>
+          <span class="meta">UID ${escape(member.uid ?? '未设置')} · 等级 ${member.level ?? '未设置'}</span></span>
+        ${member.archived_at ? '<span class="tag">已归档</span>' : ''}</button>`).join('')}</div>`;
+}
+
 async function members() {
-  const rows = await all(() => client.from('members').select('*')
-    .order('archived_at', { nullsFirst: true }).order('starred', { ascending: false }).order('nickname').order('id'));
-  return heading('成员', button('new-member', '新增成员', '', true))
+  const [rows, groups] = await Promise.all([all(() => client.from('members').select('*').order('id')), memberGroups()]);
+  const accountsByGroup = new Map(groups.map((group) => [group.id, []]));
+  const ungrouped = [];
+  for (const member of rows.sort(compareMembers)) {
+    (accountsByGroup.get(member.group_id) ?? ungrouped).push(member);
+  }
+  const sections = groups.map((group) => [group.name, accountsByGroup.get(group.id), group.id]);
+  return heading('账号', `<div class="actions">${button('new-member-group', '新增账号组')}${button('new-member', '新增账号', '', true)}</div>`)
     + `<label class="member-search">按 UID 搜索
       <input type="search" name="member_uid_query" aria-controls="member-results" autocomplete="off"
         spellcheck="false" maxlength="80" value="${escape(memberUidQuery)}">
       </label><div id="member-results">`
-    + (rows.length ? `<div class="collection">${rows.map((member) =>
-      `<button type="button" class="row" data-action="member" data-id="${member.id}" data-uid="${escape(member.uid)}">
-        <span class="row-subject"><b>${member.starred ? '<span class="star" role="img" aria-label="已标星">★ </span>' : ''}${escape(member.nickname)}</b>
-          <span class="meta">UID ${escape(member.uid ?? '未设置')} · 等级 ${member.level ?? '未设置'}</span></span>
-        ${member.archived_at ? '<span class="tag">已归档</span>' : ''}</button>`).join('')}</div>`
-      : empty('暂无成员。添加成员后即可为其录入消费。'))
+    + sections.map(([name, accounts, id]) => `<details class="account-group"><summary><h2>${escape(name)}</h2></summary>
+      ${accounts.length ? memberCollection(accounts)
+        : '<p class="meta">本组暂无账号。</p>'}
+      <div class="account-group-actions">${button('dissolve-member-group', '解散账号组', id)}</div></details>`).join('')
+    + (ungrouped.length ? memberCollection(ungrouped) : '')
+    + (!sections.length && !rows.length ? empty('暂无账号。添加账号后即可为其录入消费。') : '')
     + `<p class="empty" role="status" data-no-members hidden>没有找到匹配的 UID。</p></div>`;
 }
 
 function filterMembers() {
-  const list = app.querySelector('#member-results .collection');
-  if (!list) return;
+  const sections = app.querySelectorAll('#member-results > :is(.account-group, .collection)');
+  if (!sections.length) return;
   const query = memberUidQuery.trim().toLowerCase();
   let hasMatch = false;
-  for (const row of list.querySelectorAll('[data-uid]')) {
-    const matches = row.dataset.uid.toLowerCase().includes(query);
-    row.hidden = !matches;
-    hasMatch ||= matches;
+  for (const section of sections) {
+    let groupMatches = false;
+    for (const row of section.querySelectorAll('[data-uid]')) {
+      const matches = row.dataset.uid.toLowerCase().includes(query);
+      row.hidden = !matches;
+      groupMatches ||= matches;
+    }
+    section.hidden = Boolean(query) && !groupMatches;
+    if (query && groupMatches && section.matches('details')) section.open = true;
+    hasMatch ||= groupMatches;
   }
-  list.hidden = !hasMatch;
-  app.querySelector('[data-no-members]').hidden = hasMatch;
+  app.querySelector('[data-no-members]').hidden = !query || hasMatch;
 }
 
-function memberForm(member = {}) {
-  return form('member', member.id ? '编辑资料' : '成员资料',
+function memberForm(groups, member = {}) {
+  const options = groups.map((group) => `<option value="${group.id}"${group.id === member.group_id ? ' selected' : ''}>${escape(group.name)}</option>`).join('');
+  return form('member', member.id ? '编辑资料' : '账号资料',
     `<div class="grid"><label>UID${member.uid ? '' : '（可选）'}<input name="uid" maxlength="80" spellcheck="false"
       value="${escape(member.uid)}" ${member.uid ? 'required' : ''}></label>
     ${field('昵称', 'nickname', `maxlength="80" value="${escape(member.nickname)}"`)}
     <label>等级<input type="number" name="level" min="0" max="2147483647" step="1"
-      value="${escape(member.level)}" placeholder="未设置"></label></div>
+      value="${escape(member.level)}" placeholder="未设置"></label>
+    <label>账号组<select name="group_id"><option value="">未分组</option>${options}</select></label></div>
     <label class="check"><input type="checkbox" name="starred" ${member.starred ? 'checked' : ''}>标星</label>`,
-    member.id ? '保存资料' : '新增成员',
-    member.id && !member.archived_at ? button('archive', '归档成员', member.id)
+    member.id ? '保存资料' : '新增账号',
+    member.id && !member.archived_at ? button('archive', '归档账号', member.id)
       : member.id ? '' : button('members', '取消'));
 }
 
 async function memberDetail(id) {
-  const [member, days, history] = await Promise.all([
+  const [member, days, history, groups] = await Promise.all([
     result(client.from('members').select('*').eq('id', id).single()),
     all(() => client.from('member_daily_totals').select('session_date, total_jiao')
       .eq('member_id', id).order('session_date', { ascending: false })),
     all(() => client.from('member_identity_changes').select('*').eq('member_id', id)
-      .order('changed_at', { ascending: false }).order('id'))
+      .order('changed_at', { ascending: false }).order('id')),
+    memberGroups()
   ]);
   const { total, months } = summarizeDays(days);
   const changes = history.map((change) => {
@@ -338,9 +388,9 @@ async function memberDetail(id) {
     return `<li>${lines.join('<br>')}
       <span class="meta">${formatTimestamp(change.changed_at)} · ${change.changed_by ? '管理员' : '系统'}</span></li>`;
   }).join('');
-  return `<div class="backline">${button('members', '返回成员')}</div>`
+  return `<div class="backline">${button('members', '返回账号')}</div>`
     + heading(member.nickname, '', `创建于 ${formatTimestamp(member.created_at)}${member.archived_at ? ' · 已归档' : ''}`)
-    + `<div class="overview">${totalPanel('累计消费', total)}${memberForm(member)}</div>`
+    + `<div class="overview">${totalPanel('累计消费', total)}${memberForm(groups, member)}</div>`
     + `<div class="grid statistics"><section class="panel"><h2>按月统计</h2>${table('月份', [...months])}</section>
       <section class="panel"><h2>按日统计</h2>${table('日期', days.map((day) => [formatDate(day.session_date), day.total_jiao]))}</section></div>
       <section class="panel"><h2>资料变更记录</h2>
@@ -357,7 +407,9 @@ async function render(next, selectedMember = '') {
     case 'edit-expense': content = await editExpense(next.id, next.sessionId); break;
     case 'members': content = await members(); break;
     case 'member': content = await memberDetail(next.id); break;
-    case 'new-member': content = heading('新增成员') + memberForm(); break;
+    case 'new-member': content = heading('新增账号') + memberForm(await memberGroups()); break;
+    case 'new-member-group': content = heading('新增账号组') + form('member-group', '',
+      field('组名', 'name', 'maxlength="80"'), '新增账号组', button('members', '取消')); break;
   }
   view = next;
   app.innerHTML = content;
@@ -473,10 +525,6 @@ document.addEventListener('click', (event) => {
     dialog.showModal();
     return;
   }
-  if (action === 'close-session-total') {
-    trigger.closest('dialog').close();
-    return;
-  }
   if (action === 'open-member-refresh') {
     const dialog = app.querySelector('#member-refresh-dialog');
     const form = dialog.querySelector('form');
@@ -488,18 +536,16 @@ document.addEventListener('click', (event) => {
     dialog.showModal();
     return;
   }
-  if (action === 'close-member-refresh') {
+  if (action === 'close-dialog') {
     trigger.closest('dialog').close();
     return;
   }
-  if (action === 'close-presets' || action === 'pick-preset') {
+  if (action === 'pick-preset') {
     trigger.closest('dialog').close();
-    if (action === 'pick-preset') {
-      const amount = trigger.form.elements.amount;
-      amount.value = amount.value.trim().startsWith('-') ? `-${id}` : id;
-      updateExpenseAmount(trigger.form);
-      amount.focus();
-    }
+    const amount = trigger.form.elements.amount;
+    amount.value = amount.value.trim().startsWith('-') ? `-${id}` : id;
+    updateExpenseAmount(trigger.form);
+    amount.focus();
     return;
   }
   run(trigger, async () => {
@@ -516,9 +562,19 @@ document.addEventListener('click', (event) => {
       return;
     }
     if (action === 'archive') {
-      if (!confirm('归档后，该成员将从新增消费的选择列表移除。确认归档？')) return;
+      if (!confirm('归档后，该账号将从新增消费的选择列表移除。确认归档？')) return;
       await result(client.from('members').update({ archived_at: new Date().toISOString() })
         .eq('id', id).select('id').single());
+      await afterSave(view);
+      return;
+    }
+    if (action === 'dissolve-member-group') {
+      if (!confirm('解散这个账号组？组内账号会移至「未分组」。')) return;
+      const response = await client.from('member_groups').delete().eq('id', id).select('id').single();
+      if (response.error?.code === '42501' || response.error?.code === '23503') {
+        throw new Error('请先运行解散账号组升级脚本。');
+      }
+      await result(response);
       await afterSave(view);
       return;
     }
@@ -570,6 +626,7 @@ app.addEventListener('submit', (event) => {
         const row = { name: trimmed('name'), session_date: data.get('session_date'), type: trimmed('type') };
         if (!row.name || !row.type) throw new Error('请填写场次名和类型。');
         const editing = view.page === 'edit-session';
+        if (!editing && !sessionTypes.includes(row.type)) throw new Error('请选择「团」或「个」。');
         const request = editing ? client.from('sessions').update(row).eq('id', view.id)
           : client.from('sessions').insert(row);
         const saved = await result(request.select('id').single());
@@ -590,19 +647,25 @@ app.addEventListener('submit', (event) => {
         if (difference < -2147483648 || difference > 2147483647) {
           throw new Error('差额超出单笔消费的金额范围。');
         }
-        if (difference !== 0) {
-          await insertExpense({ session_id: view.id, member_id: member, amount_jiao: difference }, 'refresh');
-        } else if (pendingExpense?.source === 'refresh') {
-          pendingExpense = null;
-        }
         if (difference === 0) {
+          if (pendingExpense?.source === 'refresh') pendingExpense = null;
           await render(view);
         } else {
+          await insertExpense({ session_id: view.id, member_id: member, amount_jiao: difference }, 'refresh');
           target.closest('dialog').close();
           await afterSave(view);
         }
         const details = document.getElementById(`expense-details-${member}`);
         if (details) details.open = true;
+        break;
+      }
+      case 'member-group': {
+        const name = trimmed('name');
+        if (!name) throw new Error('请填写组名。');
+        await result(client.from('member_groups').insert({ name }));
+        target.reset();
+        memberUidQuery = '';
+        await afterSave({ page: 'members' });
         break;
       }
       case 'member': {
@@ -611,7 +674,8 @@ app.addEventListener('submit', (event) => {
         if (level !== null && (!Number.isInteger(level) || level < 0 || level > 2147483647)) {
           throw new Error('等级必须是 0 到 2147483647 之间的整数。');
         }
-        const row = { uid: trimmed('uid') || null, nickname: trimmed('nickname'), starred: data.has('starred'), level };
+        const row = { uid: trimmed('uid') || null, nickname: trimmed('nickname'), starred: data.has('starred'), level,
+          group_id: data.get('group_id') || null };
         if (!row.nickname) throw new Error('请填写昵称。');
         if (target.elements.uid.required && row.uid === null) throw new Error('请填写 UID。');
         const request = view.page === 'member'

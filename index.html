@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f6f7f9">
   <title>消费系统</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-  <link rel="stylesheet" href="./style.css?v=session-totals">
+  <link rel="stylesheet" href="./style.css?v=session-card-spacing-2">
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -14,7 +14,7 @@
     <div class="bar-inner">
       <nav aria-label="主导航" hidden>
         <button type="button" data-action="sessions">场次</button>
-        <button type="button" data-action="members">成员</button>
+        <button type="button" data-action="members">账号</button>
         <button type="button" data-action="logout">退出</button>
       </nav>
     </div>
@@ -28,6 +28,6 @@
     <div id="app"><p class="empty">正在加载…</p></div>
   </main>
   <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script type="module" src="./app.mjs?v=session-totals"></script>
+  <script type="module" src="./app.mjs?v=session-cards"></script>
 </body>
 </html>
