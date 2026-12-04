@@ -716,13 +716,21 @@ if (!client) {
     ? '登录组件加载失败。请检查网络后刷新页面。'
     : '网站尚未连接 Supabase。请配置项目地址和可发布密钥。');
 } else {
-  login();
+  let started = false;
   await run(null, async () => {
     const { session } = await result(client.auth.getSession());
-    if (session) {
-      await checkAdmin();
+    if (session && !session.user?.is_anonymous) {
+      // The saved session controls startup UI. Database policies authorize each request.
+      signedIn = true;
       updateNav();
       await render({ page: 'sessions' });
+    } else {
+      login();
     }
+    started = true;
   });
+  if (!started) {
+    if (signedIn) app.innerHTML = empty('无法载入场次，请通过导航重试。');
+    else login();
+  }
 }
